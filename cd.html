@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Efek Tangan Neon</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#050510;font-family:Arial,sans-serif;color:white}
+#stage{position:fixed;inset:0;background:radial-gradient(ellipse at center,#182044 0%,#070816 65%,#020208 100%)}
+video{position:absolute;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);filter:contrast(1.13) saturate(1.25);transition:filter .7s ease,opacity .7s ease}
+#stage.dj{background:radial-gradient(ellipse at 50% 70%,#49206f 0%,#111a54 38%,#070817 75%,#020208 100%);animation:djPulse 5s ease-in-out infinite alternate}
+#stage.dj video{opacity:.78;filter:contrast(1.18) saturate(1.65) hue-rotate(8deg)}
+@keyframes djPulse{from{filter:hue-rotate(0deg) brightness(.95)}to{filter:hue-rotate(65deg) brightness(1.25)}}
+canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#hud{position:absolute;top:14px;left:14px;z-index:5;padding:10px 14px;border:1px solid #63eaff88;border-radius:12px;background:#050817bb;box-shadow:0 0 22px #00d9ff55;font-size:13px}
+#hud b{color:#6ff7ff}#status{color:#ff7be7;margin-top:4px;font-weight:bold}
+#start{position:absolute;z-index:10;left:50%;top:50%;transform:translate(-50%,-50%);border:0;border-radius:16px;padding:17px 24px;background:linear-gradient(100deg,#ff22bd,#00d9ff);color:#fff;font-weight:800;font-size:17px;box-shadow:0 0 35px #ff25ce99;cursor:pointer}
+@media(max-width:600px){#hud{top:8px;left:8px;padding:8px 10px;font-size:11px}#help{font-size:10px;max-width:96vw;white-space:normal;line-height:1.5;bottom:8px}#start{font-size:15px;padding:15px 20px}}
+#help{position:absolute;z-index:5;bottom:12px;left:50%;transform:translateX(-50%);background:#050817bb;border:1px solid #ffffff33;border-radius:12px;padding:8px 12px;text-align:center;font-size:12px;white-space:nowrap}
+</style>
+</head>
+<body><div id="stage"><video id="cam" playsinline></video><canvas id="fx"></canvas>
+<div id="hud"><b>HAND FX • NEON MODE</b><div id="status">Tekan MULAI KAMERA</div></div>
+<button id="start">MULAI KAMERA</button>
+<div id="help">👎👎 Hujan + petir &nbsp; • &nbsp; 🫶 Hujan cinta &nbsp; • &nbsp; 🤟 Laser neon</div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/selfie_segmentation.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+<script>
+const video=document.getElementById('cam'), canvas=document.getElementById('fx'),ctx=canvas.getContext('2d');
+const start=document.getElementById('start'),status=document.getElementById('status');
+let W=innerWidth,H=innerHeight,mode='none',lastLaser=0,laserUntil=0,lightning=0,particles=[],lasers=[],handsNow=[];
+let smoothHands=[],lastFrame=performance.now(),djHue=0,segMask=null;
+const personCanvas=document.createElement('canvas'),personCtx=personCanvas.getContext('2d');
+const maskCanvas=document.createElement('canvas'),maskCtx=maskCanvas.getContext('2d');
+function resize(){W=innerWidth;H=innerHeight;canvas.width=W*devicePixelRatio;canvas.height=H*devicePixelRatio;ctx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0)}
+addEventListener('resize',resize);resize();
+const rnd=(a,b)=>Math.random()*(b-a)+a;
+function point(lm,i){return {x:(1-lm[i].x)*W,y:lm[i].y*H}}
+function raised(lm,tip,pip){return lm[tip].y<lm[pip].y}
+function curled(lm,tip,pip){return lm[tip].y>lm[pip].y}
+function detectGesture(all){
+ if(!all.length)return 'none';
+ // Dua tangan membentuk simbol hati: ujung telunjuk saling mendekat dan ibu jari saling mendekat.
+ if(all.length>=2){
+  const a=point(all[0],8),b=point(all[1],8),ta=point(all[0],4),tb=point(all[1],4);
+  if(Math.hypot(a.x-b.x,a.y-b.y)<W*.23 && Math.hypot(ta.x-tb.x,ta.y-tb.y)<W*.28)return 'love';
+ }
+ const lm=all[0],idx=raised(lm,8,6),mid=raised(lm,12,10),ring=raised(lm,16,14),pinky=raised(lm,20,18);
+ const thumbDown=lm[4].y>lm[3].y+0.025;
+ if(thumbDown && !idx && !mid && !ring && !pinky)return 'rain';
+ if(idx && !mid && !ring && pinky)return 'laser';
+ // Deteksi finger-heart satu tangan sebagai alternatif
+ const thumb=point(lm,4),index=point(lm,8);
+ if(Math.hypot(thumb.x-index.x,thumb.y-index.y)<W*.055 && (mid||ring||pinky))return 'love';
+ return 'none';
+}
+function spawnHearts(x,y,n=3){for(let i=0;i<n;i++)particles.push({type:'heart',x:x+rnd(-35,35),y:y+rnd(-25,25),vx:rnd(-.45,.45),vy:rnd(-1.8,-.7),s:rnd(18,34),life:rnd(85,140),rot:rnd(-.4,.4)})}
+function heart(x,y,s,alpha=1){ctx.save();ctx.translate(x,y);ctx.globalAlpha=alpha;ctx.shadowColor='#ff174f';ctx.shadowBlur=20;ctx.fillStyle='#ff174f';ctx.beginPath();ctx.moveTo(0,s*.32);ctx.bezierCurveTo(-s*.9,-s*.25,-s*.55,-s*.95,0,-s*.48);ctx.bezierCurveTo(s*.55,-s*.95,s*.9,-s*.25,0,s*.32);ctx.fill();ctx.restore()}
+function addLaser(){lasers=[];for(let i=0;i<22;i++)lasers.push({x1:rnd(0,W),y1:rnd(0,H),x2:rnd(0,W),y2:rnd(0,H),c:Math.random()>.5?'#ff32dc':'#23eaff',w:rnd(2.5,5.5),phase:rnd(0,6.28)})}
+function drawDJ(t){
+ const stage=document.getElementById('stage');stage.classList.add('dj');
+ ctx.save();ctx.globalCompositeOperation='screen';
+ // Sorotan lampu panggung yang bergerak lembut
+ for(let i=0;i<8;i++){
+  const x=W*(.08+i*.12), sway=Math.sin(t*.00055+i*1.7)*W*.18;
+  const topX=x+sway, hue=(t*.035+i*48)%360;
+  const grad=ctx.createLinearGradient(topX,0,topX+Math.sin(t*.0007+i)*W*.35,H);
+  grad.addColorStop(0,`hsla(${hue},100%,65%,.28)`);grad.addColorStop(1,`hsla(${hue},100%,55%,0)`);
+  ctx.fillStyle=grad;ctx.beginPath();ctx.moveTo(x-18,0);ctx.lineTo(x+18,0);ctx.lineTo(topX+W*.16,H);ctx.lineTo(topX-W*.16,H);ctx.closePath();ctx.fill();
+ }
+ // Bola disco di bagian atas
+ const bx=W*.5+Math.sin(t*.00035)*W*.08, by=H*.13;
+ ctx.shadowColor='#fff';ctx.shadowBlur=25;ctx.fillStyle='#dffaff';ctx.beginPath();ctx.arc(bx,by,Math.min(W,H)*.045,0,Math.PI*2);ctx.fill();
+ for(let i=0;i<12;i++){let a=t*.0008+i*Math.PI/6;ctx.strokeStyle=`hsla(${i*30},100%,75%,.9)`;ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(bx,by);ctx.lineTo(bx+Math.cos(a)*W*.48,by+Math.sin(a)*H*.48);ctx.stroke()}
+ // Equalizer DJ di bagian bawah
+ for(let i=0;i<38;i++){let x=i*W/38, h=H*(.035+(.035+.07*Math.abs(Math.sin(t*.003+i*.72))));ctx.fillStyle=`hsla(${(t*.05+i*13)%360},100%,60%,.85)`;ctx.shadowColor=ctx.fillStyle;ctx.shadowBlur=15;ctx.fillRect(x,H-h,Math.max(2,W/75),h)}
+ ctx.restore();
+}
+function drawLaser(t){
+ if(!lasers.length)addLaser();
+ ctx.save();ctx.globalCompositeOperation='screen';
+ for(const l of lasers){let pulse=.65+.35*Math.sin(t*.004+l.phase);ctx.lineCap='round';ctx.shadowColor=l.c;ctx.shadowBlur=24;ctx.strokeStyle=l.c;ctx.globalAlpha=.85*pulse;ctx.lineWidth=l.w;ctx.beginPath();ctx.moveTo(l.x1,l.y1);ctx.lineTo(l.x2,l.y2);ctx.stroke();
+ ctx.globalAlpha=.9*pulse;ctx.lineWidth=1;ctx.strokeStyle='#fff';ctx.beginPath();ctx.moveTo(l.x1,l.y1);ctx.lineTo(l.x2,l.y2);ctx.stroke();}
+ // garis diagonal tambahan yang tebal dan terang
+ for(let i=0;i<5;i++){let y=(t*.08+i*H/5)%H;ctx.globalAlpha=.25;ctx.strokeStyle=i%2?'#ff32dc':'#23eaff';ctx.lineWidth=3;ctx.shadowBlur=22;ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,H-y);ctx.stroke()}
+ ctx.restore();
+}
+function drawCloud(x,y,scale=1){
+ ctx.save();ctx.translate(x,y);ctx.scale(scale,scale);ctx.shadowColor='#9cb7d5';ctx.shadowBlur=18;
+ const g=ctx.createLinearGradient(0,-28,0,25);g.addColorStop(0,'#8998ad');g.addColorStop(1,'#35445b');ctx.fillStyle=g;
+ ctx.beginPath();ctx.arc(-34,5,23,0,Math.PI*2);ctx.arc(-10,-10,31,0,Math.PI*2);ctx.arc(20,-4,27,0,Math.PI*2);ctx.arc(43,8,19,0,Math.PI*2);ctx.fill();ctx.restore();
+}
+function drawRain(){
+ const t=performance.now();
+ for(let i=0;i<4;i++){let x=((i*W*.32+t*.012)%(W+180))-90;drawCloud(x,42+(i%2)*32,.85+(i%3)*.16)}
+ ctx.save();ctx.strokeStyle='#7eeaff';ctx.lineWidth=2.2;ctx.shadowColor='#22cfff';ctx.shadowBlur=10;
+ for(let i=0;i<240;i++){let x=(i*97+performance.now()*.22)%W,y=(i*173+performance.now()*.75)%H;ctx.globalAlpha=.55+(i%4)*.1;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x-9,y+25);ctx.stroke()}
+ ctx.restore();
+ if(performance.now()>lightning){if(Math.random()<.018)lightning=performance.now()+150}
+ if(lightning>performance.now()){ctx.fillStyle='rgba(190,230,255,.22)';ctx.fillRect(0,0,W,H);ctx.save();ctx.strokeStyle='#e9fcff';ctx.lineWidth=6;ctx.shadowColor='#75eaff';ctx.shadowBlur=35;ctx.beginPath();let x=rnd(W*.15,W*.85),y=0;ctx.moveTo(x,y);for(let i=0;i<7;i++){x+=rnd(-55,55);y+=H/8;ctx.lineTo(x,y)}ctx.stroke();ctx.restore()}
+}
+function drawHandsDots(all){
+ const links=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+ ctx.save();ctx.lineCap='round';ctx.lineJoin='round';
+ for(const lm of all){
+  ctx.strokeStyle='rgba(255,65,88,.9)';ctx.lineWidth=Math.max(2,W*.0025);ctx.shadowColor='#ff263f';ctx.shadowBlur=9;
+  for(const [a,b] of links){const p=point(lm,a),q=point(lm,b);ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(q.x,q.y);ctx.stroke()}
+  for(let i=0;i<lm.length;i++){let p=point(lm,i);ctx.fillStyle='#ff263f';ctx.shadowColor='#ff263f';ctx.shadowBlur=13;ctx.beginPath();ctx.arc(p.x,p.y,i%4===0?5:3.5,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=1;ctx.stroke()}
+ }
+ ctx.restore();
+}
+function drawPersonCutout(){
+ if(!segMask||!video.videoWidth)return;
+ const w=canvas.width/devicePixelRatio,h=canvas.height/devicePixelRatio;
+ if(personCanvas.width!==canvas.width||personCanvas.height!==canvas.height){personCanvas.width=maskCanvas.width=canvas.width;personCanvas.height=maskCanvas.height=canvas.height}
+ personCtx.setTransform(1,0,0,1,0,0);personCtx.clearRect(0,0,personCanvas.width,personCanvas.height);
+ personCtx.save();personCtx.translate(personCanvas.width,0);personCtx.scale(-1,1);personCtx.drawImage(video,0,0,personCanvas.width,personCanvas.height);personCtx.restore();
+ maskCtx.setTransform(1,0,0,1,0,0);maskCtx.clearRect(0,0,maskCanvas.width,maskCanvas.height);
+ maskCtx.save();maskCtx.translate(maskCanvas.width,0);maskCtx.scale(-1,1);maskCtx.drawImage(segMask,0,0,maskCanvas.width,maskCanvas.height);maskCtx.restore();
+ personCtx.globalCompositeOperation='destination-in';personCtx.drawImage(maskCanvas,0,0);personCtx.globalCompositeOperation='source-over';
+ ctx.drawImage(personCanvas,0,0,w,h);
+}
+function smoothLandmarks(raw,dt){
+ const a=1-Math.pow(.001,dt/100); // easing stabil, tidak tersentak
+ if(!raw.length){smoothHands=[];return}
+ if(smoothHands.length!==raw.length){smoothHands=raw.map(hand=>hand.map(p=>({...p})));return}
+ smoothHands=raw.map((hand,h)=>hand.map((p,i)=>({x:smoothHands[h][i].x+(p.x-smoothHands[h][i].x)*a,y:smoothHands[h][i].y+(p.y-smoothHands[h][i].y)*a,z:p.z})));
+}
+function animate(t){
+ const dt=Math.min(40,t-lastFrame);lastFrame=t;
+ ctx.clearRect(0,0,W,H);
+ const djActive=mode==='laser'||t<laserUntil;
+ video.style.opacity=djActive?'0':'1';
+ if(mode==='rain'){drawRain()}
+ if(mode==='love'){if(Math.random()<.65)spawnHearts(rnd(W*.15,W*.85),rnd(H*.25,H*.85),2)}
+ if(djActive){drawDJ(t);drawLaser(t);drawPersonCutout()}
+ else document.getElementById('stage').classList.remove('dj');
+ if(mode==='love'||mode==='rain'){
+  for(let i=0;i<particles.length;i++){let p=particles[i];p.x+=p.vx*(dt/16);p.y+=p.vy*(dt/16);p.life-=dt/16;p.vy-=.006*(dt/16);if(p.type==='heart')heart(p.x,p.y,p.s,Math.min(1,p.life/20))}
+  particles=particles.filter(p=>p.life>0);
+ }
+ drawHandsDots(smoothHands);
+ requestAnimationFrame(animate);
+}
+requestAnimationFrame(animate);
+let hands,selfie;
+async function boot(){
+ start.disabled=true;start.textContent='MEMUAT KAMERA...';
+ hands=new Hands({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`});
+ selfie=new SelfieSegmentation({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/${f}`});
+ selfie.setOptions({modelSelection:1});
+ selfie.onResults(r=>{segMask=r.segmentationMask||null;});
+ hands.setOptions({maxNumHands:2,modelComplexity:1,minDetectionConfidence:.65,minTrackingConfidence:.6});
+ hands.onResults(res=>{
+  handsNow=res.multiHandLandmarks||[];smoothLandmarks(handsNow,performance.now()-lastFrame);
+  const g=detectGesture(smoothHands);
+  if(g!=='none'){
+   mode=g;
+   if(g==='laser'){lastLaser=performance.now();laserUntil=lastLaser+6000}
+   status.textContent=g==='rain'?'HUJAN + PETIR AKTIF':g==='love'?'HUJAN CINTA AKTIF':'DJ BACKGROUND + LAMPU DISCO AKTIF';
+  }else{
+   if(performance.now()<laserUntil){mode='laser';status.textContent='DJ + DISCO LIGHT • BERTAHAN 6 DETIK'}
+   else {mode='none';status.textContent='TUNJUKKAN GESTUR TANGAN'}
+  }
+ });
+ try{
+  const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:1280,height:720},audio:false});
+  video.srcObject=stream;await video.play();
+  const camera=new Camera(video,{onFrame:async()=>{await Promise.all([hands.send({image:video}),selfie.send({image:video})])},width:1280,height:720});
+  camera.start();start.style.display='none';status.textContent='KAMERA AKTIF • TUNJUKKAN GESTUR';
+ }catch(e){status.textContent='KAMERA TIDAK BISA DIAKSES';start.disabled=false;start.textContent='COBA LAGI';}
+}
+start.addEventListener('click',boot);
+</script></body></html>
